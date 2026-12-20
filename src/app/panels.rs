@@ -147,7 +147,7 @@ impl App {
                 if self.settings_draft.is_none() {
                     ui.label(egui::RichText::new("设置不可用").color(theme::MUTED));
                     return;
-                };
+                }
 
                 // 保存/取消先记下来，等整页画完再执行。
                 // 这两个动作会清空 settings_draft，而下面的区块还要读它；
@@ -156,447 +156,512 @@ impl App {
                 let mut want_save = false;
                 let mut want_cancel = false;
 
-                // 底部操作条先占位，避免上面的滚动区把按钮挤出面板
+                // 底部操作条：提示和按钮放在同一行里垂直居中。
+                // 之前提示一行、按钮另起一行，两行总高超过 52px，
+                // 文字和按钮就顶出面板，和上面滚动区的内容叠在一起。
                 egui::Panel::bottom("settings-footer")
-                    .exact_size(52.0)
-                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
+                    .exact_size(56.0)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::PANEL)
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 10,
+                                top: 10,
+                                bottom: 10,
+                            }),
+                    )
                     .show_inside(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("设置保存在加密索引里，别人看不到你开了哪些功能")
-                                .size(11.0)
-                                .color(theme::FAINT),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::primary_button(ui, "保存设置").clicked() {
-                                want_save = true;
-                            }
-                            if widgets::ghost_button(ui, "取消").clicked() {
-                                want_cancel = true;
-                            }
-                        });
-                    });
-
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    section(ui, "安全");
-
-                    // 反截屏（应用级偏好，不用解锁）
-                    let mut cap = self.settings_capture;
-                    if ui.checkbox(&mut cap, "").changed()
-                    {
-                        match crate::service::set_capture_guard(&self.state, self.hwnd.unwrap_or(0), cap) {
-                            Ok(applied) => {
-                                self.settings_capture = cap;
-                                if cap && !applied {
-                                    self.notify("这台系统不支持反截屏（需要 Win10 2004 及以上）");
-                                    self.settings_capture = false;
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new("设置保存在加密索引里，别人看不到你开了哪些功能")
+                                        .size(11.0)
+                                        .color(theme::FAINT),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::primary_button(ui, "保存设置").clicked() {
+                                    want_save = true;
                                 }
-                            }
-                            Err(e) => self.notify(format!("设置失败：{e}")),
-                        }
-                    }
-                    setting_row_rest(ui, "反截屏", "阻止其他程序截取本窗口画面");
-
-                    // 空闲自动锁定
-                    let Some(mut d) = self.settings_draft.clone() else { return; };
-                    let lock_opts: [(u32, &str); 6] = [
-                        (0, "不自动锁"),
-                        (1, "1 分钟"),
-                        (5, "5 分钟"),
-                        (15, "15 分钟"),
-                        (30, "30 分钟"),
-                        (60, "60 分钟"),
-                    ];
-                    let cur = lock_opts
-                        .iter()
-                        .find(|(m, _)| *m == d.auto_lock_minutes)
-                        .map(|(_, t)| t.to_string())
-                        .unwrap_or_else(|| format!("{} 分钟", d.auto_lock_minutes));
-                    egui::ComboBox::from_id_salt("auto-lock")
-                        .selected_text(cur)
-                        .width(140.0)
-                        .show_ui(ui, |ui| {
-                            for (m, t) in lock_opts {
-                                ui.selectable_value(&mut d.auto_lock_minutes, m, t);
-                            }
+                                if widgets::ghost_button(ui, "取消").clicked() {
+                                    want_cancel = true;
+                                }
+                            });
                         });
-                    setting_row_rest(ui, "空闲自动锁定", "超过这段时间没有操作就自动锁库");
-                    self.settings_draft = Some(d);
-
-                    ui.add_space(10.0);
-                    section(ui, "版本历史");
-
-                    let Some(mut d) = self.settings_draft.clone() else { return; };
-                    let ret_opts: [(&str, &str); 3] = [
-                        ("tiered", "近密远疏（推荐）"),
-                        ("all", "全部保留"),
-                        ("off", "只留最新"),
-                    ];
-                    let cur = ret_opts
-                        .iter()
-                        .find(|(k, _)| *k == d.version_retention)
-                        .map(|(_, t)| t.to_string())
-                        .unwrap_or_default();
-                    egui::ComboBox::from_id_salt("retention")
-                        .selected_text(cur)
-                        .width(170.0)
-                        .show_ui(ui, |ui| {
-                            for (k, t) in ret_opts {
-                                ui.selectable_value(&mut d.version_retention, k.to_string(), t);
-                            }
-                        });
-                    setting_row_rest(ui, "保留策略", "越久远的版本越稀疏，占用很小");
-                    ui.add(
-                        egui::DragValue::new(&mut d.max_versions)
-                            .range(1..=5000)
-                            .suffix(" 个"),
-                    );
-                    setting_row_rest(ui, "单文件版本上限", "超出后从最旧的未钉住版本开始清");
-                    self.settings_draft = Some(d);
-
-                    ui.add_space(10.0);
-                    section(ui, "备份");
-
-                    let Some(mut d) = self.settings_draft.clone() else { return; };
-                    if ui.checkbox(&mut d.backup.enabled, "").changed() {
-                        // 启用备份是免费能力，直接生效
-                    }
-                    setting_row_rest(ui, "启用备份", "复制密文，不需要解密");
-
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut d.backup.target)
-                                .hint_text("例如 D:\\Backup\\XVault")
-                                .desired_width(ui.available_width() - 76.0),
-                        );
-                        if widgets::ghost_button(ui, "浏览").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                d.backup.target = dir.display().to_string();
-                            }
-                        }
                     });
-                    setting_row_rest(ui, "备份位置", "建议放在另一块物理磁盘上");
 
-                    let mode_opts: [(&str, &str); 2] =
-                        [("mirror", "镜像（省空间）"), ("snapshot", "快照（可回滚）")];
-                    let cur = mode_opts
-                        .iter()
-                        .find(|(k, _)| *k == d.backup.mode)
-                        .map(|(_, t)| t.to_string())
-                        .unwrap_or_default();
-                    egui::ComboBox::from_id_salt("bk-mode")
-                        .selected_text(cur)
-                        .width(170.0)
-                        .show_ui(ui, |ui| {
-                            for (k, t) in mode_opts {
-                                ui.selectable_value(&mut d.backup.mode, k.to_string(), t);
-                            }
+                egui::ScrollArea::vertical()
+                    .id_salt("settings-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // 右边给滚动条留 10px，避免滚动条压住右对齐的输入框和按钮
+                        let content_w = ui.available_width() - 10.0;
+                        ui.set_width(content_w);
+
+                        // ── 安全 ──
+                        section(ui, "安全");
+
+                        let mut cap = self.settings_capture;
+                        setting_row(ui, "反截屏", "阻止其他程序截取本窗口画面", |ui| {
+                            ui.checkbox(&mut cap, "");
                         });
-                    setting_row_rest(ui, "备份方式", "");
-
-                    if d.backup.mode == "snapshot" {
-                        ui.add(egui::DragValue::new(&mut d.backup.keep_copies).range(1..=100).suffix(" 份"));
-                        setting_row_rest(ui, "快照保留", "最多留几份带时间戳的快照");
-                    }
-
-                    let iv_opts: [(u32, &str); 6] = [
-                        (15, "15 分钟"),
-                        (30, "30 分钟"),
-                        (60, "1 小时"),
-                        (180, "3 小时"),
-                        (720, "12 小时"),
-                        (1440, "1 天"),
-                    ];
-                    let cur = iv_opts
-                        .iter()
-                        .find(|(m, _)| *m == d.backup.interval_minutes)
-                        .map(|(_, t)| t.to_string())
-                        .unwrap_or_else(|| format!("{} 分钟", d.backup.interval_minutes));
-                    egui::ComboBox::from_id_salt("bk-interval")
-                        .selected_text(cur)
-                        .width(140.0)
-                        .show_ui(ui, |ui| {
-                            for (m, t) in iv_opts {
-                                ui.selectable_value(&mut d.backup.interval_minutes, m, t);
-                            }
-                        });
-                    let last = if d.backup.last_backup_at > 0 {
-                        format!("上次备份：{}", widgets::fmt_datetime(d.backup.last_backup_at))
-                    } else {
-                        "还没有备份过".to_string()
-                    };
-                    setting_row_rest(ui, "自动备份间隔", &last);
-
-                    ui.add_space(4.0);
-                    if widgets::ghost_button(ui, "立即备份一次").clicked() {
-                        // 先保存设置再备份，保证目标目录是最新的
-                        if let Some(draft) = self.settings_draft.take() {
-                            match crate::service::update_settings(&self.state, draft.clone()) {
-                                Ok(s) => self.settings_draft = Some(s),
-                                Err(e) => self.notify(format!("保存设置失败：{e}")),
-                            }
-                        }
-                        match crate::service::backup_now(&self.state) {
-                            Ok(rep) => {
-                                self.notify(rep.message.clone());
-                                self.settings_draft = crate::service::get_settings(&self.state).ok();
-                            }
-                            Err(e) => self.notify(format!("备份失败：{e}")),
-                        }
-                    }
-                    self.settings_draft = Some(d);
-
-                    ui.add_space(10.0);
-                    section(ui, "索引目录");
-
-                    if let Ok(l) = crate::service::index_layout(&self.state) {
-                        setting_row_rest(ui, "库目录", &l.root);
-                        setting_row_rest(
-                            ui,
-                            "索引目录",
-                            &format!("{}（{} 个索引文件）", l.meta, l.files),
-                        );
-                    }
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.settings_meta_dir)
-                                .hint_text("例如 D:\\software\\yu23-index")
-                                .desired_width(ui.available_width() - 76.0),
-                        );
-                        if widgets::ghost_button(ui, "浏览").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                self.settings_meta_dir = dir.display().to_string();
-                            }
-                        }
-                    });
-                    setting_row_rest(
-                        ui,
-                        "索引存放位置",
-                        "默认就在库目录里。挪出去后库目录只剩不会被重写的密文块，适合整体放进网盘同步目录",
-                    );
-                    ui.horizontal(|ui| {
-                        if widgets::ghost_button(ui, "把索引移到该目录").clicked() {
-                            let p = self.settings_meta_dir.trim().to_string();
-                            if p.is_empty() {
-                                self.notify("先填一个索引目录");
-                            } else {
-                                match crate::service::set_index_dir(&self.state, Some(&p)) {
-                                    Ok(msg) => {
-                                        self.notify(msg);
-                                        self.settings_meta_dir.clear();
+                        if cap != self.settings_capture {
+                            match crate::service::set_capture_guard(&self.state, self.hwnd.unwrap_or(0), cap) {
+                                Ok(applied) => {
+                                    self.settings_capture = cap;
+                                    if cap && !applied {
+                                        self.notify("这台系统不支持反截屏（需要 Win10 2004 及以上）");
+                                        self.settings_capture = false;
                                     }
-                                    Err(e) => self.notify(format!("移动索引失败：{e}")),
                                 }
+                                Err(e) => self.notify(format!("设置失败：{e}")),
                             }
                         }
-                        if widgets::ghost_button(ui, "取消分离（移回库目录）").clicked() {
-                            match crate::service::set_index_dir(&self.state, None) {
-                                Ok(msg) => {
-                                    self.settings_meta_dir.clear();
-                                    self.notify(msg);
+
+                        let Some(mut d) = self.settings_draft.clone() else { return; };
+                        let lock_opts: [(u32, &str); 6] = [
+                            (0, "不自动锁"),
+                            (1, "1 分钟"),
+                            (5, "5 分钟"),
+                            (15, "15 分钟"),
+                            (30, "30 分钟"),
+                            (60, "60 分钟"),
+                        ];
+                        let cur = lock_opts
+                            .iter()
+                            .find(|(m, _)| *m == d.auto_lock_minutes)
+                            .map(|(_, t)| t.to_string())
+                            .unwrap_or_else(|| format!("{} 分钟", d.auto_lock_minutes));
+                        setting_row(ui, "空闲自动锁定", "超过这段时间没有操作就自动锁库", |ui| {
+                            egui::ComboBox::from_id_salt("auto-lock")
+                                .selected_text(cur)
+                                .width(140.0)
+                                .show_ui(ui, |ui| {
+                                    for (m, t) in lock_opts {
+                                        ui.selectable_value(&mut d.auto_lock_minutes, m, t);
+                                    }
+                                });
+                        });
+                        self.settings_draft = Some(d);
+
+                        // ── 版本历史 ──
+                        ui.add_space(10.0);
+                        section(ui, "版本历史");
+
+                        let Some(mut d) = self.settings_draft.clone() else { return; };
+                        let ret_opts: [(&str, &str); 3] = [
+                            ("tiered", "近密远疏（推荐）"),
+                            ("all", "全部保留"),
+                            ("off", "只留最新"),
+                        ];
+                        let cur = ret_opts
+                            .iter()
+                            .find(|(k, _)| *k == d.version_retention)
+                            .map(|(_, t)| t.to_string())
+                            .unwrap_or_default();
+                        setting_row(ui, "保留策略", "越久远的版本越稀疏，占用很小", |ui| {
+                            egui::ComboBox::from_id_salt("retention")
+                                .selected_text(cur)
+                                .width(170.0)
+                                .show_ui(ui, |ui| {
+                                    for (k, t) in ret_opts {
+                                        ui.selectable_value(&mut d.version_retention, k.to_string(), t);
+                                    }
+                                });
+                        });
+                        setting_row(ui, "单文件版本上限", "超出后从最旧的未钉住版本开始清", |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut d.max_versions)
+                                    .range(1..=5000)
+                                    .suffix(" 个"),
+                            );
+                        });
+                        self.settings_draft = Some(d);
+
+                        // ── 备份 ──
+                        ui.add_space(10.0);
+                        section(ui, "备份");
+
+                        let Some(mut d) = self.settings_draft.clone() else { return; };
+                        setting_row(ui, "启用备份", "复制密文，不需要解密", |ui| {
+                            ui.checkbox(&mut d.backup.enabled, "");
+                        });
+
+                        setting_row(ui, "备份位置", "建议放在另一块物理磁盘上", |ui| {
+                            if widgets::ghost_button(ui, "浏览").clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    d.backup.target = dir.display().to_string();
                                 }
-                                Err(e) => self.notify(format!("取消分离失败：{e}")),
                             }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut d.backup.target)
+                                    .hint_text("例如 D:\\Backup\\XVault")
+                                    .desired_width(ui.available_width()),
+                            );
+                        });
+
+                        let mode_opts: [(&str, &str); 2] =
+                            [("mirror", "镜像（省空间）"), ("snapshot", "快照（可回滚）")];
+                        let cur = mode_opts
+                            .iter()
+                            .find(|(k, _)| *k == d.backup.mode)
+                            .map(|(_, t)| t.to_string())
+                            .unwrap_or_default();
+                        setting_row(ui, "备份方式", "", |ui| {
+                            egui::ComboBox::from_id_salt("bk-mode")
+                                .selected_text(cur)
+                                .width(170.0)
+                                .show_ui(ui, |ui| {
+                                    for (k, t) in mode_opts {
+                                        ui.selectable_value(&mut d.backup.mode, k.to_string(), t);
+                                    }
+                                });
+                        });
+
+                        if d.backup.mode == "snapshot" {
+                            setting_row(ui, "快照保留", "最多留几份带时间戳的快照", |ui| {
+                                ui.add(
+                                    egui::DragValue::new(&mut d.backup.keep_copies)
+                                        .range(1..=100)
+                                        .suffix(" 份"),
+                                );
+                            });
                         }
-                    });
-                    setting_row_rest(
-                        ui,
-                        "注意",
-                        "分离后换机/恢复要同时拿到库目录和索引目录；此布局下程序内实时同步不可用",
-                    );
 
-                    ui.add_space(10.0);
-                    section(ui, "实时同步");
+                        let iv_opts: [(u32, &str); 6] = [
+                            (15, "15 分钟"),
+                            (30, "30 分钟"),
+                            (60, "1 小时"),
+                            (180, "3 小时"),
+                            (720, "12 小时"),
+                            (1440, "1 天"),
+                        ];
+                        let cur = iv_opts
+                            .iter()
+                            .find(|(m, _)| *m == d.backup.interval_minutes)
+                            .map(|(_, t)| t.to_string())
+                            .unwrap_or_else(|| format!("{} 分钟", d.backup.interval_minutes));
+                        let last = if d.backup.last_backup_at > 0 {
+                            format!("上次备份：{}", widgets::fmt_datetime(d.backup.last_backup_at))
+                        } else {
+                            "还没有备份过".to_string()
+                        };
+                        setting_row(ui, "自动备份间隔", &last, |ui| {
+                            egui::ComboBox::from_id_salt("bk-interval")
+                                .selected_text(cur)
+                                .width(140.0)
+                                .show_ui(ui, |ui| {
+                                    for (m, t) in iv_opts {
+                                        ui.selectable_value(&mut d.backup.interval_minutes, m, t);
+                                    }
+                                });
+                        });
 
-                    let Some(mut d) = self.settings_draft.clone() else { return; };
-                    ui.checkbox(&mut d.sync.enabled, "启用实时同步");
-                    setting_row_rest(
-                        ui,
-                        "改动后自动镜像",
-                        "不是定时任务：库里一有变化，等几秒就同步；目标固定写到 <位置>\\xvault",
-                    );
+                        ui.add_space(2.0);
+                        if widgets::ghost_button(ui, "立即备份一次").clicked() {
+                            // 先保存设置再备份，保证目标目录是最新的
+                            if let Some(draft) = self.settings_draft.take() {
+                                match crate::service::update_settings(&self.state, draft.clone()) {
+                                    Ok(s) => self.settings_draft = Some(s),
+                                    Err(e) => self.notify(format!("保存设置失败：{e}")),
+                                }
+                            }
+                            match crate::service::backup_now(&self.state) {
+                                Ok(rep) => self.notify(rep.message.clone()),
+                                Err(e) => self.notify(format!("备份失败：{e}")),
+                            }
+                            self.settings_draft = crate::service::get_settings(&self.state).ok();
+                        } else {
+                            self.settings_draft = Some(d);
+                        }
+                        ui.add_space(6.0);
 
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut d.sync.target)
-                                .hint_text("例如 D:\\hope\\sync")
-                                .desired_width(ui.available_width() - 76.0),
+                        // ── 索引目录 ──
+                        ui.add_space(10.0);
+                        section(ui, "索引目录");
+
+                        if let Ok(l) = crate::service::index_layout(&self.state) {
+                            setting_note(ui, "库目录", &l.root);
+                            setting_note(
+                                ui,
+                                "索引目录",
+                                &format!("{}（{} 个索引文件）", l.meta, l.files),
+                            );
+                        }
+                        setting_row(
+                            ui,
+                            "索引存放位置",
+                            "默认就在库目录里。挪出去后库目录只剩不会被重写的密文块，适合整体放进网盘同步目录",
+                            |ui| {
+                                if widgets::ghost_button(ui, "浏览").clicked() {
+                                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                        self.settings_meta_dir = dir.display().to_string();
+                                    }
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings_meta_dir)
+                                        .hint_text("例如 D:\\software\\yu23-index")
+                                        .desired_width(ui.available_width()),
+                                );
+                            },
                         );
-                        if widgets::ghost_button(ui, "浏览").clicked() {
-                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-                                d.sync.target = dir.display().to_string();
+                        ui.horizontal(|ui| {
+                            if widgets::ghost_button(ui, "把索引移到该目录").clicked() {
+                                let p = self.settings_meta_dir.trim().to_string();
+                                if p.is_empty() {
+                                    self.notify("先填一个索引目录");
+                                } else {
+                                    match crate::service::set_index_dir(&self.state, Some(&p)) {
+                                        Ok(msg) => {
+                                            self.notify(msg);
+                                            self.settings_meta_dir.clear();
+                                        }
+                                        Err(e) => self.notify(format!("移动索引失败：{e}")),
+                                    }
+                                }
                             }
-                        }
-                    });
-                    setting_row_rest(ui, "同步位置", "填同步盘挂载的本地目录；不要填库目录，也不要和备份共用同一个位置");
-
-                    ui.checkbox(&mut d.sync.mirror_delete, "删除也同步（镜像）");
-                    setting_row_rest(
-                        ui,
-                        "删除语义",
-                        "普通删除先入回收站，不会删云端；彻底删除/清空回收站才删目标端副本",
-                    );
-
-                    let deb_opts: [(u32, &str); 4] =
-                        [(3, "3 秒"), (10, "10 秒"), (30, "30 秒"), (60, "60 秒")];
-                    let cur = deb_opts
-                        .iter()
-                        .find(|(s, _)| *s == d.sync.debounce_secs)
-                        .map(|(_, t)| t.to_string())
-                        .unwrap_or_else(|| format!("{} 秒", d.sync.debounce_secs));
-                    egui::ComboBox::from_id_salt("sync-debounce")
-                        .selected_text(cur)
-                        .width(120.0)
-                        .show_ui(ui, |ui| {
-                            for (s, t) in deb_opts {
-                                ui.selectable_value(&mut d.sync.debounce_secs, s, t);
+                            if widgets::ghost_button(ui, "取消分离（移回库目录）").clicked() {
+                                match crate::service::set_index_dir(&self.state, None) {
+                                    Ok(msg) => {
+                                        self.settings_meta_dir.clear();
+                                        self.notify(msg);
+                                    }
+                                    Err(e) => self.notify(format!("取消分离失败：{e}")),
+                                }
                             }
                         });
-                    setting_row_rest(ui, "合并延迟", "编辑器自动保存很频繁，攒一会儿再传");
-
-                    let report = crate::service::sync_report(&self.state);
-                    let last = match report {
-                        Some(rep) => format!(
-                            "{} · {}",
-                            widgets::fmt_datetime(rep.at),
-                            rep.message
-                        ),
-                        None => "还没有同步过".to_string(),
-                    };
-                    setting_row_rest(ui, "上次同步", &last);
-
-                    ui.add_space(4.0);
-                    if widgets::ghost_button(ui, "立即同步一次").clicked() {
-                        if let Some(draft) = self.settings_draft.take() {
-                            match crate::service::update_settings(&self.state, draft.clone()) {
-                                Ok(s) => self.settings_draft = Some(s),
-                                Err(e) => self.notify(format!("保存设置失败：{e}")),
-                            }
-                        }
-                        self.state.kick_sync_now();
-                        self.notify("已开始同步，进度看「上次同步」");
-                        self.settings_draft = Some(d);
-                    } else {
-                        self.settings_draft = Some(d);
-                    }
-
-                    ui.add_space(10.0);
-                    section(ui, "更换主密码");
-
-                    let (old, next, again) = self.settings_pw.clone();
-                    let old_e = ui.add(egui::TextEdit::singleline(&mut self.settings_pw.0).password(true).hint_text("当前密码").desired_width(280.0));
-                    ui.add_space(3.0);
-                    let next_e = ui.add(egui::TextEdit::singleline(&mut self.settings_pw.1).password(true).hint_text("新密码（至少 8 个字符）").desired_width(280.0));
-                    ui.add_space(3.0);
-                    let again_e = ui.add(egui::TextEdit::singleline(&mut self.settings_pw.2).password(true).hint_text("再输一遍新密码").desired_width(280.0));
-                    let _ = (old_e, next_e, again_e);
-                    ui.add_space(4.0);
-                    if widgets::ghost_button(ui, "更换密码").clicked() {
-                        if next.chars().count() < 8 {
-                            self.notify("新密码至少 8 个字符");
-                        } else if next != again {
-                            self.notify("两次输入的新密码不一致");
-                        } else {
-                            match crate::service::change_password(&self.state, &old, &next) {
-                                Ok(()) => {
-                                    self.settings_pw = Default::default();
-                                    self.notify("密码已更换（只重新封装密钥，文件没动）");
-                                }
-                                Err(e) => self.notify(format!("更换失败：{e}")),
-                            }
-                        }
-                    }
-
-                    ui.add_space(10.0);
-                    section(ui, "第二口令（隐藏空间）");
-                    ui.label(
-                        egui::RichText::new("添加后，用第二口令打开会进入一个独立空间：看不到主库的文件，主库也看不到它的。它是另一把钥匙，不是同一个空间的第二个密码。")
-                            .size(11.5)
-                            .color(theme::MUTED),
-                    );
-                    ui.add_space(3.0);
-                    let (m_pw, s_pw, s_again) = self.settings_second.clone();
-                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.0).password(true).hint_text("当前主口令").desired_width(280.0));
-                    ui.add_space(3.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.1).password(true).hint_text("新的第二口令（至少 8 个字符）").desired_width(280.0));
-                    ui.add_space(3.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.2).password(true).hint_text("再输一遍第二口令").desired_width(280.0));
-                    ui.add_space(4.0);
-                    if widgets::ghost_button(ui, "添加第二口令").clicked() {
-                        if s_pw.chars().count() < 8 {
-                            self.notify("第二口令至少 8 个字符");
-                        } else if s_pw != s_again {
-                            self.notify("两次输入的第二口令不一致");
-                        } else {
-                            match crate::service::add_second_password(&self.state, &m_pw, &s_pw) {
-                                Ok(()) => {
-                                    self.settings_second = Default::default();
-                                    self.notify("已添加第二口令：锁定后用它可以进入独立空间");
-                                }
-                                Err(e) => self.notify(format!("添加失败：{e}")),
-                            }
-                        }
-                    }
-
-                    ui.add_space(10.0);
-                    section(ui, "数据与便携");
-                    let cfg_dir = crate::service::app_config_dir();
-                    let default_vault = crate::service::app_local_data_dir().join("vault");
-                    ui.label(
-                        egui::RichText::new(format!("配置目录：{}", cfg_dir.display()))
-                            .size(11.5)
-                            .color(theme::MUTED),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("默认库位置：{}", default_vault.display()))
-                            .size(11.5)
-                            .color(theme::MUTED),
-                    );
-                    if crate::service::is_portable_mode() {
-                        ui.label(
-                            egui::RichText::new(
-                                "便携模式已启用：配置、日志和默认保险库都在程序旁的 data 目录里，整个文件夹拷走即可。",
-                            )
-                            .size(11.5)
-                            .color(theme::ACCENT_DARK),
+                        ui.add_space(4.0);
+                        setting_note(
+                            ui,
+                            "注意",
+                            "分离后换机/恢复要同时拿到库目录和索引目录；此布局下程序内实时同步不可用",
                         );
-                    } else {
+
+                        // ── 实时同步 ──
+                        ui.add_space(10.0);
+                        section(ui, "实时同步");
+
+                        let Some(mut d) = self.settings_draft.clone() else { return; };
+                        setting_row(
+                            ui,
+                            "启用实时同步",
+                            "库里一有变化，等几秒就同步；目标固定写到 <位置>\\xvault",
+                            |ui| {
+                                ui.checkbox(&mut d.sync.enabled, "");
+                            },
+                        );
+
+                        setting_row(
+                            ui,
+                            "同步位置",
+                            "填同步盘挂载的本地目录；不要填库目录，也不要和备份共用同一个位置",
+                            |ui| {
+                                if widgets::ghost_button(ui, "浏览").clicked() {
+                                    if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                        d.sync.target = dir.display().to_string();
+                                    }
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut d.sync.target)
+                                        .hint_text("例如 D:\\hope\\sync")
+                                        .desired_width(ui.available_width()),
+                                );
+                            },
+                        );
+
+                        setting_row(
+                            ui,
+                            "删除也同步（镜像）",
+                            "普通删除先入回收站，不会删云端；彻底删除/清空回收站才删目标端副本",
+                            |ui| {
+                                ui.checkbox(&mut d.sync.mirror_delete, "");
+                            },
+                        );
+
+                        let deb_opts: [(u32, &str); 4] =
+                            [(3, "3 秒"), (10, "10 秒"), (30, "30 秒"), (60, "60 秒")];
+                        let cur = deb_opts
+                            .iter()
+                            .find(|(s, _)| *s == d.sync.debounce_secs)
+                            .map(|(_, t)| t.to_string())
+                            .unwrap_or_else(|| format!("{} 秒", d.sync.debounce_secs));
+                        setting_row(ui, "合并延迟", "编辑器自动保存很频繁，攒一会儿再传", |ui| {
+                            egui::ComboBox::from_id_salt("sync-debounce")
+                                .selected_text(cur)
+                                .width(120.0)
+                                .show_ui(ui, |ui| {
+                                    for (s, t) in deb_opts {
+                                        ui.selectable_value(&mut d.sync.debounce_secs, s, t);
+                                    }
+                                });
+                        });
+
+                        let report = crate::service::sync_report(&self.state);
+                        let last = match report {
+                            Some(rep) => format!(
+                                "{} · {}",
+                                widgets::fmt_datetime(rep.at),
+                                rep.message
+                            ),
+                            None => "还没有同步过".to_string(),
+                        };
+                        setting_note(ui, "上次同步", &last);
+
+                        ui.add_space(2.0);
+                        if widgets::ghost_button(ui, "立即同步一次").clicked() {
+                            if let Some(draft) = self.settings_draft.take() {
+                                match crate::service::update_settings(&self.state, draft.clone()) {
+                                    Ok(s) => self.settings_draft = Some(s),
+                                    Err(e) => self.notify(format!("保存设置失败：{e}")),
+                                }
+                            }
+                            self.state.kick_sync_now();
+                            self.notify("已开始同步，进度看「上次同步」");
+                            self.settings_draft = Some(d);
+                        } else {
+                            self.settings_draft = Some(d);
+                        }
+
+                        // ── 更换主密码 ──
+                        ui.add_space(10.0);
+                        section(ui, "更换主密码");
+
+                        let (old, next, again) = self.settings_pw.clone();
+                        let mut pw_clicked = false;
+                        setting_row(
+                            ui,
+                            "修改主密码",
+                            "至少 8 个字符；只重新封装密钥，文件不用重新加密",
+                            |ui| {
+                                ui.vertical(|ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut self.settings_pw.0).password(true).hint_text("当前密码").desired_width(ui.available_width()));
+                                    ui.add_space(3.0);
+                                    ui.add(egui::TextEdit::singleline(&mut self.settings_pw.1).password(true).hint_text("新密码（至少 8 个字符）").desired_width(ui.available_width()));
+                                    ui.add_space(3.0);
+                                    ui.add(egui::TextEdit::singleline(&mut self.settings_pw.2).password(true).hint_text("再输一遍新密码").desired_width(ui.available_width()));
+                                    ui.add_space(4.0);
+                                    pw_clicked = widgets::ghost_button(ui, "更换密码").clicked();
+                                });
+                            },
+                        );
+                        if pw_clicked {
+                            if next.chars().count() < 8 {
+                                self.notify("新密码至少 8 个字符");
+                            } else if next != again {
+                                self.notify("两次输入的新密码不一致");
+                            } else {
+                                match crate::service::change_password(&self.state, &old, &next) {
+                                    Ok(()) => {
+                                        self.settings_pw = Default::default();
+                                        self.notify("密码已更换（只重新封装密钥，文件没动）");
+                                    }
+                                    Err(e) => self.notify(format!("更换失败：{e}")),
+                                }
+                            }
+                        }
+
+                        // ── 第二口令 ──
+                        ui.add_space(10.0);
+                        section(ui, "第二口令（隐藏空间）");
+                        let (m_pw, s_pw, s_again) = self.settings_second.clone();
+                        let mut second_clicked = false;
+                        setting_row(
+                            ui,
+                            "添加第二口令",
+                            "添加后，用第二口令打开会进入一个独立空间：看不到主库的文件，主库也看不到它的。它是另一把钥匙，不是同一个空间的第二个密码。",
+                            |ui| {
+                                ui.vertical(|ui| {
+                                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.0).password(true).hint_text("当前主口令").desired_width(ui.available_width()));
+                                    ui.add_space(3.0);
+                                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.1).password(true).hint_text("新的第二口令（至少 8 个字符）").desired_width(ui.available_width()));
+                                    ui.add_space(3.0);
+                                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.2).password(true).hint_text("再输一遍第二口令").desired_width(ui.available_width()));
+                                    ui.add_space(4.0);
+                                    second_clicked = widgets::ghost_button(ui, "添加").clicked();
+                                });
+                            },
+                        );
+                        if second_clicked {
+                            if s_pw.chars().count() < 8 {
+                                self.notify("第二口令至少 8 个字符");
+                            } else if s_pw != s_again {
+                                self.notify("两次输入的第二口令不一致");
+                            } else {
+                                match crate::service::add_second_password(&self.state, &m_pw, &s_pw) {
+                                    Ok(()) => {
+                                        self.settings_second = Default::default();
+                                        self.notify("已添加第二口令：锁定后用它可以进入独立空间");
+                                    }
+                                    Err(e) => self.notify(format!("添加失败：{e}")),
+                                }
+                            }
+                        }
+
+                        // ── 数据与便携 ──
+                        ui.add_space(10.0);
+                        section(ui, "数据与便携");
+                        let cfg_dir = crate::service::app_config_dir();
+                        let default_vault = crate::service::app_local_data_dir().join("vault");
                         ui.label(
-                            egui::RichText::new(
-                                "便携模式：程序（exe）同级有一个 data 文件夹时自动启用。也可以点下面的按钮一键创建，之后配置、日志和默认保险库都放进 data，整个文件夹拷走即可。",
-                            )
+                            egui::RichText::new(format!("配置目录：{}", cfg_dir.display()))
+                                .size(11.5)
+                                .color(theme::MUTED),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("默认库位置：{}", default_vault.display()))
+                                .size(11.5)
+                                .color(theme::MUTED),
+                        );
+                        if crate::service::is_portable_mode() {
+                            ui.label(
+                                egui::RichText::new(
+                                    "便携模式已启用：配置、日志和默认保险库都在程序旁的 data 目录里，整个文件夹拷走即可。",
+                                )
+                                .size(11.5)
+                                .color(theme::ACCENT_DARK),
+                            );
+                        } else {
+                            ui.label(
+                                egui::RichText::new(
+                                    "便携模式：程序（exe）同级有一个 data 文件夹时自动启用。也可以点下面的按钮一键创建，之后配置、日志和默认保险库都放进 data，整个文件夹拷走即可。",
+                                )
+                                .size(11.5)
+                                .color(theme::MUTED),
+                            );
+                            if widgets::ghost_button(ui, "启用便携模式（在程序旁创建 data 目录）").clicked() {
+                                match crate::service::enable_portable_mode(&self.state) {
+                                    Ok(d) => self.notify(format!("已启用便携模式：{}", d.display())),
+                                    Err(e) => self.notify(format!("启用失败：{e}")),
+                                }
+                            }
+                        }
+
+                        // ── 关于 ──
+                        ui.add_space(10.0);
+                        section(ui, "关于");
+
+                        ui.label(
+                            egui::RichText::new(format!("小舟保险库 v{}", env!("CARGO_PKG_VERSION")))
+                                .size(13.0)
+                                .color(theme::TEXT),
+                        );
+                        ui.label(
+                            egui::RichText::new("本地加密保险库：文件内容、文件名、目录结构、设置全部加密后存本地磁盘，无服务器、无账号、不联网。Argon2id 派生密钥，XChaCha20-Poly1305 加密，逐 1MB 分块防篡改。")
+                                .size(11.5)
+                                .color(theme::MUTED),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "授权状态：{} · 开源协议 MIT",
+                                crate::license::GATING_ENABLED.then(|| "已启用门控").unwrap_or("全功能免费")
+                            ))
                             .size(11.5)
                             .color(theme::MUTED),
                         );
-                        if widgets::ghost_button(ui, "启用便携模式（在程序旁创建 data 目录）").clicked() {
-                            match crate::service::enable_portable_mode(&self.state) {
-                                Ok(d) => self.notify(format!("已启用便携模式：{}", d.display())),
-                                Err(e) => self.notify(format!("启用失败：{e}")),
-                            }
-                        }
-                    }
-
-                    ui.add_space(10.0);
-                    section(ui, "关于");
-
-                    ui.label(
-                        egui::RichText::new(format!("小舟保险库 v{}", env!("CARGO_PKG_VERSION")))
-                            .size(13.0)
-                            .color(theme::TEXT),
-                    );
-                    ui.label(
-                        egui::RichText::new("本地加密保险库：文件内容、文件名、目录结构、设置全部加密后存本地磁盘，无服务器、无账号、不联网。Argon2id 派生密钥，XChaCha20-Poly1305 加密，逐 1MB 分块防篡改。")
-                            .size(11.5)
-                            .color(theme::MUTED),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "授权状态：{} · 开源协议 MIT",
-                            crate::license::GATING_ENABLED.then(|| "已启用门控").unwrap_or("全功能免费")
-                        ))
-                        .size(11.5)
-                        .color(theme::MUTED),
-                    );
-                });
+                        ui.add_space(12.0);
+                    });
 
                 if want_save {
                     if let Some(draft) = self.settings_draft.take() {
@@ -612,6 +677,7 @@ impl App {
                 }
             });
     }
+
 
     // ─────────────────────────── 全文搜索 ───────────────────────────
 
@@ -808,17 +874,43 @@ fn section(ui: &mut egui::Ui, title: &str) {
     ui.separator();
 }
 
-/// 设置行：右侧控件由调用方先画，这里补左侧标签与灰色说明。
-fn setting_row_rest(ui: &mut egui::Ui, label: &str, desc: &str) {
+/// 设置项左列宽度：标题 + 灰色说明。
+const SETTING_LABEL_W: f32 = 196.0;
+
+/// 一行设置：左列固定宽度放标题和说明（自动换行），右列放控件（靠右、垂直居中）。
+/// 之前调用方先画控件、这里再补标签，控件和标签会上下错开成两行；
+/// 现在左标签、右控件在同一行，控件不会和别的文字叠在一起。
+fn setting_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    desc: &str,
+    add_control: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
+            ui.set_width(SETTING_LABEL_W);
             ui.label(egui::RichText::new(label).size(13.0).color(theme::TEXT));
             if !desc.is_empty() {
-                ui.label(egui::RichText::new(desc).size(11.0).color(theme::FAINT));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(desc).size(11.0).color(theme::FAINT))
+                        .wrap(),
+                );
             }
         });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            add_control(ui);
+        });
     });
-    ui.add_space(2.0);
+    ui.add_space(8.0);
+}
+
+/// 说明型设置行：只有标题和说明，没有控件；长路径和提示语占满整行宽度并自动换行。
+fn setting_note(ui: &mut egui::Ui, label: &str, desc: &str) {
+    ui.label(egui::RichText::new(label).size(13.0).color(theme::TEXT));
+    if !desc.is_empty() {
+        ui.add(egui::Label::new(egui::RichText::new(desc).size(11.0).color(theme::FAINT)).wrap());
+    }
+    ui.add_space(8.0);
 }
 
 fn hit_ui_placeholder() {}

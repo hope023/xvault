@@ -22,6 +22,8 @@
 | ![单个重命名](docs/screenshots/rename-single.png) | ![批量重命名](docs/screenshots/rename-batch.png) |
 | **重复文件（跨目录分组）** | **文件夹检查器（图标 + 文字操作条）** |
 | ![重复文件](docs/screenshots/duplicates.png) | ![文件夹检查器](docs/screenshots/folder-inspector.png) |
+| **设置页（左标签 / 右控件，底部固定保存栏）** | **设置页下半：密码、数据与便携、关于** |
+| ![设置页](docs/screenshots/settings.png) | ![设置页下半](docs/screenshots/settings-bottom.png) |
 
 ---
 

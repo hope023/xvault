@@ -1554,3 +1554,47 @@ fn kittest_move_dialog_new_folder_and_filter() {
     assert_eq!(moved.len(), 1, "文件应进入刚新建的目标文件夹");
     assert_eq!(moved[0].name, "hello.txt");
 }
+
+/// 设置页视觉检查：截图到 target/kittest-settings*.png，供人工核对排版。
+/// 回归：底部操作条的文字/按钮不能和滚动区里的设置项叠在一起。
+#[test]
+fn kittest_settings_page_visual() {
+    let dir = setup_vault("settingsvisual");
+    let (mut harness, state) = make_app(dir);
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+
+    harness.get(By::new().label("设置")).click();
+    harness.run_steps(8);
+    let img = harness.render().expect("render settings page");
+    img.save("target/kittest-settings.png").expect("save png");
+
+    // 底部「保存设置」按钮和设置项文字不能重叠
+    let save_btn = harness.get(By::new().label("保存设置")).rect();
+    let backup_mode = harness.get(By::new().label("备份方式")).rect();
+    assert!(
+        !save_btn.intersects(backup_mode),
+        "底部按钮 {save_btn:?} 不应压住设置项「备份方式」 {backup_mode:?}"
+    );
+
+    // 滚动到下面几屏，分别截图，检查控件和文字是否还叠在一起
+    for (i, delta) in [-520.0_f32, -520.0, -520.0, -520.0].into_iter().enumerate() {
+        harness.hover_at(egui::pos2(950.0, 400.0));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(4);
+        let img = harness.render().expect("render settings page");
+        img.save(format!("target/kittest-settings-{}.png", i + 2))
+            .expect("save png");
+    }
+    let _ = state;
+}
