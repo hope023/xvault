@@ -1,0 +1,66 @@
+[package]
+name = "xvault"
+version = "0.2.0"
+description = "小舟保险库 (XVault) - 三端本地加密保险库"
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[dependencies]
+# UI 框架（纯 Rust 自绘，无 WebView，支持 Windows / macOS / Linux）
+eframe = "0.37"
+# 原生文件/目录选择对话框
+rfd = "0.15"
+# 应用数据目录定位（支持系统目录 com.hope02.xvault 与程序目录 ./data 便携模式）
+dirs = "6"
+# 拿主窗口句柄（反截屏 / IME 解绑）
+raw-window-handle = "0.6"
+# 图片解码（纯 Rust，支持 png/jpeg/gif/webp/bmp）
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+] }
+# VP8 解码（纯 Rust，RFC 6386）
+vp8-decoder = "0.1"
+# 核心加密与存储
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+base64 = "0.22"
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "1"
+chrono = "0.4"
+mime_guess = "2"
+ed25519-dalek = "2"
+
+[target.'cfg(windows)'.dependencies]
+# Windows 平台：自带 Media Foundation 内存流音视频解码（无 FFmpeg、无 GPL）
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+] }
+windows-core = "0.62"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["snapshot", "eframe", "wgpu"] }
