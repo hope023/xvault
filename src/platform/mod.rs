@@ -6,3 +6,4 @@ pub mod capture;
 pub mod ime;
 pub mod instance;
 pub mod media;
+pub mod window;

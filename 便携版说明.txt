@@ -63,5 +63,5 @@
 
   Get-FileHash .\xvault.exe -Algorithm SHA256
 
-  SHA256  2d003149ec1647f6fd2fa3cbe484660ead0c9b064e56e05bd5be78f08c32c0e5
+  SHA256  d3a1e49bc75f4bdd621b4a00b319bd572376ee037e2a0f5852ea694773b41dea
   大小    11,897,856 字节

@@ -1223,6 +1223,13 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if self.hwnd.is_none() {
             self.hwnd = current_hwnd(frame);
+            // 首次拿到窗口句柄时把窗口摆到工作区正中：
+            // 只靠系统默认位置时高分屏上窗口容易偏下，底边被任务栏压住。
+            if let Some(h) = self.hwnd {
+                if crate::platform::window::center_in_work_area(h) {
+                    debug_log(&format!("[window] centered in work area hwnd={h}"));
+                }
+            }
         }
         self.frame_start(&ctx);
 
@@ -1309,6 +1316,9 @@ pub fn run() -> eframe::Result {
 
     let native = eframe::NativeOptions {
         viewport,
+        // 先让 eframe 把窗口摆到屏幕中间，避免第一帧前在系统默认位置闪一下；
+        // 第一帧拿到 HWND 后再按工作区（扣掉任务栏）精确居中。
+        centered: true,
         ..Default::default()
     };
 
