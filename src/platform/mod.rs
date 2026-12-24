@@ -5,5 +5,9 @@
 pub mod capture;
 pub mod ime;
 pub mod instance;
+#[cfg(windows)]
+pub mod media;
+#[cfg(not(windows))]
+#[path = "media_gstreamer.rs"]
 pub mod media;
 pub mod window;

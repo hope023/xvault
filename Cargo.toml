@@ -41,6 +41,11 @@ chrono = "0.4"
 mime_guess = "2"
 ed25519-dalek = "2"
 
+[target.'cfg(not(windows))'.dependencies]
+# 非 Windows（Linux/macOS）：用系统 GStreamer 解码（动态链接，运行时需要系统装有 GStreamer 与插件）
+gstreamer = { version = "0.23", features = ["v1_20"] }
+gstreamer-app = { version = "0.23", features = ["v1_20"] }
+
 [target.'cfg(windows)'.dependencies]
 # Windows 平台：自带 Media Foundation 内存流音视频解码（无 FFmpeg、无 GPL）
 windows = { version = "0.62", features = [
