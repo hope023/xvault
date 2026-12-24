@@ -496,8 +496,9 @@ mod tests {
 
         // 主口令不对就加不了
         assert!(vault::add_second(&dir, "wrong-pass-123", "second-pass-1").is_err());
-        // 第二口令太短也不行
-        assert!(vault::add_second(&dir, "main-pass-123", "short").is_err());
+        // 不限制口令复杂度：1 个字符也可以，空口令不行
+        assert!(vault::add_second(&dir, "main-pass-123", "").is_err());
+        assert!(vault::add_second(&dir, "main-pass-123", "x").is_ok());
 
         vault::add_second(&dir, "main-pass-123", "second-pass-1").unwrap();
 
@@ -516,6 +517,145 @@ mod tests {
         // 已经能开库的口令不能重复添加
         assert!(vault::add_second(&dir, "main-pass-123", "main-pass-123").is_err());
         assert!(vault::add_second(&dir, "main-pass-123", "second-pass-1").is_err());
+    }
+
+    /// 不限制口令复杂度：任意非空口令都能建库、建空间、改口令；空口令拒绝。
+    #[test]
+    fn password_length_is_not_restricted() {
+        let dir = tmp("shortpw");
+        vault::create(&dir, "a", Some("b")).unwrap();
+        assert!(vault::unlock_full(&dir, "a").is_ok());
+        assert!(vault::unlock_full(&dir, "b").is_ok());
+
+        // 改口令也不限制长度
+        vault::change_password(&dir, "a", "1").unwrap();
+        assert!(vault::unlock_full(&dir, "1").is_ok());
+        let sid = vault::spaces(&dir).unwrap()[1].id.clone();
+        vault::change_slot_password(&dir, &sid, "b", "2").unwrap();
+        assert!(vault::unlock_full(&dir, "2").is_ok());
+
+        // 再加空间也不限制
+        vault::add_space(&dir, "1", "z").unwrap();
+        assert_eq!(vault::spaces(&dir).unwrap().len(), 3);
+
+        // 空口令不允许
+        assert!(vault::change_password(&dir, "1", "").is_err());
+        assert!(vault::add_space(&dir, "1", "   ").is_err());
+        assert!(vault::create(&tmp("emptypw"), "", None).is_err());
+
+        // 服务层同样不限制：1 个字符就能建库、改口令
+        let dir2 = tmp("shortpw-svc");
+        vault::create(&dir2, "k", None).unwrap();
+        let state = std::sync::Arc::new(state::AppState::default());
+        service::open_vault_at(&state, &dir2.display().to_string()).unwrap();
+        service::unlock(&state, "k").unwrap();
+        service::change_password(&state, "k", "q").unwrap();
+        assert!(service::change_password(&state, "q", "").is_err());
+        service::lock(&state);
+        assert!(service::unlock(&state, "q").is_ok());
+    }
+
+    /// 空间列表 / 删除额外空间：删除会摘掉口令槽、删索引、清掉该空间名下的密文块；
+    /// 主空间永远不能删；口令不对时什么都不动。
+    #[test]
+    fn spaces_list_and_remove_extra_space() {
+        let dir = tmp("rmspace");
+        vault::create(&dir, "main-pass-123", Some("second-pass-1")).unwrap();
+        let list = vault::spaces(&dir).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].primary && list[0].ordinal == 1);
+        assert!(!list[1].primary && list[1].ordinal == 2);
+        assert!(!list[1].initialized, "还没用过，应为空空间");
+        assert!(list[1].created_at > 0, "新库应记录创建时间");
+
+        // 在第二空间里放一个文件
+        let s = vault::unlock_full(&dir, "second-pass-1").unwrap();
+        let mut vs = store::Vault::open_named(dir.clone(), s.dek, &s.index_file).unwrap();
+        let src = dir.join("secret.txt");
+        std::fs::write(&src, b"only in space 2").unwrap();
+        let e = vs.import_file("root", "secret.txt", &src).unwrap();
+        vs.save_index().unwrap();
+        let blob_id = e.versions[0].blob.clone();
+        let blob_path = store::blob_disk_path(&dir, &blob_id);
+        assert!(blob_path.exists());
+        let index_path = dir.join(&s.index_file);
+        assert!(index_path.exists());
+        assert!(vault::spaces(&dir).unwrap()[1].initialized);
+
+        // 再建第三个空间
+        let id3 = vault::add_space(&dir, "main-pass-123", "third-pass-123").unwrap();
+        assert_eq!(vault::spaces(&dir).unwrap().len(), 3);
+
+        // 主空间不能删
+        let primary_id = vault::spaces(&dir).unwrap()[0].id.clone();
+        assert!(vault::remove_space(&dir, &primary_id, Some("main-pass-123")).is_err());
+        // 口令不对：拒绝，而且什么都不动
+        assert!(vault::remove_space(&dir, &list[1].id, Some("wrong-pass-123")).is_err());
+        assert!(blob_path.exists() && index_path.exists());
+        assert_eq!(vault::spaces(&dir).unwrap().len(), 3);
+
+        // 空空间（第三空间）不需要口令就能删
+        let rep = vault::remove_space(&dir, &id3, None).unwrap();
+        assert_eq!(rep.blobs, 0);
+        assert_eq!(vault::spaces(&dir).unwrap().len(), 2);
+
+        // 第二空间：口令对 → 槽、索引、密文块一起清掉
+        let rep = vault::remove_space(&dir, &list[1].id, Some("second-pass-1")).unwrap();
+        assert_eq!(rep.files, 1);
+        assert_eq!(rep.blobs, 1);
+        assert!(rep.freed_bytes > 0);
+        assert!(!blob_path.exists(), "密文块应被清掉");
+        assert!(!index_path.exists(), "独立索引应被删掉");
+        assert_eq!(vault::spaces(&dir).unwrap().len(), 1);
+        assert!(vault::unlock_full(&dir, "second-pass-1").is_err());
+        // 主空间不受影响
+        let m = vault::unlock_full(&dir, "main-pass-123").unwrap();
+        assert_eq!(m.index_file, "index.enc");
+        let vm = store::Vault::open_named(dir.clone(), m.dek, &m.index_file).unwrap();
+        assert!(vm.index.entries.is_empty());
+    }
+
+    /// 按空间改口令：只动指定的那个空间，索引文件与内容都不受影响。
+    #[test]
+    fn change_slot_password_only_touches_that_space() {
+        let dir = tmp("chslot");
+        vault::create(&dir, "main-pass-123", Some("second-pass-1")).unwrap();
+        let second_id = vault::spaces(&dir).unwrap()[1].id.clone();
+        assert!(vault::change_slot_password(&dir, &second_id, "wrong-pass-1", "new-pass-1234").is_err());
+        vault::change_slot_password(&dir, &second_id, "second-pass-1", "new-pass-1234").unwrap();
+        assert!(vault::unlock_full(&dir, "main-pass-123").is_ok());
+        assert!(vault::unlock_full(&dir, "second-pass-1").is_err());
+        let u = vault::unlock_full(&dir, "new-pass-1234").unwrap();
+        assert_eq!(u.index_file, format!("index-{second_id}.enc"));
+    }
+
+    /// 服务层：空间列表带「当前是哪个」，主空间和当前空间都不能删。
+    #[test]
+    fn service_list_and_remove_spaces() {
+        let dir = tmp("rmsvc");
+        vault::create(&dir, "main-pass-123", Some("second-pass-1")).unwrap();
+        let state = std::sync::Arc::new(state::AppState::default());
+        service::open_vault_at(&state, &dir.display().to_string()).unwrap();
+        service::unlock(&state, "main-pass-123").unwrap();
+        let list = service::list_spaces(&state).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list[0].current && !list[1].current);
+        // 主空间不能删
+        assert!(service::remove_space(&state, &list[0].id, Some("main-pass-123")).is_err());
+        // 第二空间（空）能删
+        service::remove_space(&state, &list[1].id, None).unwrap();
+        assert_eq!(service::list_spaces(&state).unwrap().len(), 1);
+
+        // 用第二口令进入时，当前空间不能删
+        vault::add_space(&dir, "main-pass-123", "second-pass-2").unwrap();
+        service::lock(&state);
+        service::unlock(&state, "second-pass-2").unwrap();
+        let list = service::list_spaces(&state).unwrap();
+        let cur = list.iter().find(|s| s.current).expect("应标出当前空间");
+        assert_eq!(cur.ordinal, 2);
+        assert!(service::remove_space(&state, &cur.id, Some("second-pass-2")).is_err());
+        // 但主空间依然受保护
+        assert!(service::remove_space(&state, &list[0].id, Some("main-pass-123")).is_err());
     }
 
     /// 移动到文件夹：重名自动改名、不能移进自己或自己的子孙、能移回根目录。

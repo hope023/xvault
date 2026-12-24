@@ -21,6 +21,290 @@ impl App {
     fn close_panel(&mut self) {
         self.panel = None;
         self.settings_draft = None;
+        self.space_del = None;
+    }
+
+    // ─────────────────────────── 空间与口令 ───────────────────────────
+
+    /// 设置页最上方「空间与口令」：一眼看清这个保险库共有几个空间、哪个正在用；
+    /// 删除多余空间、新建空间、修改当前空间的口令都在这一块里。
+    fn settings_spaces_section(&mut self, ui: &mut egui::Ui) {
+        section(ui, "空间与口令");
+
+        let spaces = match crate::service::list_spaces(&self.state) {
+            Ok(s) => s,
+            Err(e) => {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("读取空间列表失败：{e}"))
+                            .size(11.5)
+                            .color(theme::DANGER),
+                    )
+                    .wrap(),
+                );
+                return;
+            }
+        };
+        let total = spaces.len();
+        let cur_ord = spaces
+            .iter()
+            .find(|s| s.current)
+            .map(|s| s.ordinal)
+            .unwrap_or(1);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!(
+                    "这个保险库一共有 {total} 个空间。每个空间有自己的口令和自己的内容，用哪个口令进入就只看得到哪一套，互相看不见。"
+                ))
+                .size(11.5)
+                .color(theme::FAINT),
+            )
+            .wrap(),
+        );
+        ui.add_space(6.0);
+
+        // 删除确认在本帧内只记结果，循环结束后统一执行（避免在遍历时改 self.space_del）
+        let mut want_del: Option<(String, String)> = None;
+        let mut cancel_del = false;
+
+        for sp in &spaces {
+            let deleting = self.space_del.as_ref().is_some_and(|(id, _)| id == &sp.id);
+            let frame = egui::Frame::new()
+                .fill(if sp.current { theme::ACCENT_SOFT } else { theme::ROW })
+                .stroke(Stroke::new(
+                    1.0,
+                    if sp.current { theme::ACCENT_LINE } else { theme::LINE },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(10, 8));
+            frame.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let mut title = format!("空间 {}", sp.ordinal);
+                    if sp.primary {
+                        title.push_str(" · 主空间");
+                    }
+                    ui.label(
+                        egui::RichText::new(title)
+                            .size(13.0)
+                            .color(theme::TEXT)
+                            .strong(),
+                    );
+                    let (state_text, state_color) = if sp.current {
+                        ("当前使用中", theme::ACCENT)
+                    } else if sp.initialized {
+                        ("已使用", theme::MUTED)
+                    } else {
+                        ("空空间", theme::FAINT)
+                    };
+                    ui.label(egui::RichText::new(state_text).size(11.0).color(state_color));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !sp.primary && !sp.current && !deleting {
+                            if widgets::ghost_button(ui, "删除…").clicked() {
+                                self.space_del = Some((sp.id.clone(), String::new()));
+                            }
+                        }
+                    });
+                });
+                let mut sub = String::new();
+                if sp.created_at > 0 {
+                    sub.push_str(&format!("创建于 {} · ", widgets::fmt_datetime(sp.created_at)));
+                }
+                sub.push_str(if sp.initialized {
+                    "独立索引，内容与其它空间互不可见"
+                } else {
+                    "还没有放进任何内容"
+                });
+                ui.label(egui::RichText::new(sub).size(11.0).color(theme::FAINT));
+
+                if deleting {
+                    ui.add_space(4.0);
+                    ui.separator();
+                    let need_pw = sp.initialized;
+                    if need_pw {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(
+                                    "删除会同时清空这个空间里的所有文件、索引和口令，无法恢复。输入它的口令确认：",
+                                )
+                                .size(11.0)
+                                .color(theme::DANGER),
+                            )
+                            .wrap(),
+                        );
+                        if let Some((id, pw)) = self.space_del.as_mut() {
+                            if id == &sp.id {
+                                ui.add(
+                                    egui::TextEdit::singleline(pw)
+                                        .password(true)
+                                        .hint_text(format!("空间 {} 的口令", sp.ordinal))
+                                        .desired_width(ui.available_width()),
+                                );
+                            }
+                        }
+                    } else {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("这个空间是空的，删除后不能恢复。")
+                                    .size(11.0)
+                                    .color(theme::DANGER),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if widgets::danger_button(ui, "确认删除").clicked() {
+                            let pw = self
+                                .space_del
+                                .as_ref()
+                                .map(|(_, p)| p.trim().to_string())
+                                .unwrap_or_default();
+                            want_del = Some((sp.id.clone(), pw));
+                        }
+                        if widgets::ghost_button(ui, "取消").clicked() {
+                            cancel_del = true;
+                        }
+                    });
+                }
+            });
+            ui.add_space(6.0);
+        }
+        if cancel_del {
+            self.space_del = None;
+        }
+        if let Some((id, pw)) = want_del {
+            let target = spaces.iter().find(|s| s.id == id);
+            let ord = target.map(|s| s.ordinal).unwrap_or(0);
+            let need_pw = target.is_some_and(|s| s.initialized);
+            if need_pw && pw.is_empty() {
+                self.notify("请输入要删除的那个空间的口令");
+            } else {
+                let password = if need_pw { Some(pw.as_str()) } else { None };
+                match crate::service::remove_space(&self.state, &id, password) {
+                    Ok(rep) => {
+                        self.space_del = None;
+                        self.notify(format!(
+                            "已删除空间 {ord}：清掉 {} 个文件、{} 个密文块，释放 {}",
+                            rep.files,
+                            rep.blobs,
+                            widgets::fmt_size(rep.freed_bytes)
+                        ));
+                    }
+                    Err(e) => self.notify(format!("删除失败：{e}")),
+                }
+            }
+        }
+
+        // ── 新建空间 ──
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new("添加一个新空间")
+                .size(12.5)
+                .color(theme::TEXT)
+                .strong(),
+        );
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("在同一个保险库里再开一套独立内容：用新口令进入看到的就是这个新空间（一开始是空的），其它空间看不到它。")
+                    .size(11.0)
+                    .color(theme::FAINT),
+            )
+            .wrap(),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.settings_second.1)
+                .password(true)
+                .hint_text("新空间口令")
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(3.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.settings_second.2)
+                .password(true)
+                .hint_text("再输一遍新空间口令")
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(3.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.settings_second.0)
+                .password(true)
+                .hint_text(format!("当前空间的口令（空间 {cur_ord}，用来确认是本人）"))
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(4.0);
+        if widgets::ghost_button(ui, "新建空间").clicked() {
+            let (auth, new_pw, again) = self.settings_second.clone();
+            if new_pw.trim().is_empty() {
+                self.notify("请输入新空间口令");
+            } else if new_pw != again {
+                self.notify("两次输入的新空间口令不一致");
+            } else {
+                match crate::service::add_space(&self.state, &auth, &new_pw) {
+                    Ok(()) => {
+                        self.settings_second = Default::default();
+                        self.notify(format!("已新建空间 {}：锁定后用新口令进入", total + 1));
+                    }
+                    Err(e) => self.notify(format!("新建失败：{e}")),
+                }
+            }
+        }
+
+        // ── 修改当前空间的口令 ──
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new(format!("修改空间 {cur_ord} 的口令"))
+                .size(12.5)
+                .color(theme::TEXT)
+                .strong(),
+        );
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("只改当前所在空间的口令，其它空间不受影响；只重新封装密钥，文件不用重新加密。不限制口令复杂度。")
+                    .size(11.0)
+                    .color(theme::FAINT),
+            )
+            .wrap(),
+        );
+        ui.add_space(4.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.settings_pw.0)
+                .password(true)
+                .hint_text("当前空间的原口令")
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(3.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.settings_pw.1)
+                .password(true)
+                .hint_text("新口令")
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(3.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut self.settings_pw.2)
+                .password(true)
+                .hint_text("再输一遍新口令")
+                .desired_width(ui.available_width()),
+        );
+        ui.add_space(4.0);
+        if widgets::ghost_button(ui, "更换口令").clicked() {
+            let (old, next, again2) = self.settings_pw.clone();
+            if next.trim().is_empty() {
+                self.notify("请输入新口令");
+            } else if next != again2 {
+                self.notify("两次输入的新口令不一致");
+            } else {
+                match crate::service::change_password(&self.state, &old, &next) {
+                    Ok(()) => {
+                        self.settings_pw = Default::default();
+                        self.notify("口令已更换（只重新封装密钥，文件没动）");
+                    }
+                    Err(e) => self.notify(format!("更换失败：{e}")),
+                }
+            }
+        }
     }
 
     // ─────────────────────────── 版本历史 ───────────────────────────
@@ -199,6 +483,10 @@ impl App {
                         // 右边给滚动条留 10px，避免滚动条压住右对齐的输入框和按钮
                         let content_w = ui.available_width() - 10.0;
                         ui.set_width(content_w);
+
+                        // ── 空间与口令（放在最上面：一共几个空间、删空间、建空间、改口令都在这里） ──
+                        self.settings_spaces_section(ui);
+                        ui.add_space(10.0);
 
                         // ── 安全 ──
                         section(ui, "安全");
@@ -522,81 +810,6 @@ impl App {
                             self.settings_draft = Some(d);
                         } else {
                             self.settings_draft = Some(d);
-                        }
-
-                        // ── 更换主密码 ──
-                        ui.add_space(10.0);
-                        section(ui, "更换主密码");
-
-                        let (old, next, again) = self.settings_pw.clone();
-                        let mut pw_clicked = false;
-                        setting_row(
-                            ui,
-                            "修改主密码",
-                            "至少 8 个字符；只重新封装密钥，文件不用重新加密",
-                            |ui| {
-                                ui.vertical(|ui| {
-                                    ui.add(egui::TextEdit::singleline(&mut self.settings_pw.0).password(true).hint_text("当前密码").desired_width(ui.available_width()));
-                                    ui.add_space(3.0);
-                                    ui.add(egui::TextEdit::singleline(&mut self.settings_pw.1).password(true).hint_text("新密码（至少 8 个字符）").desired_width(ui.available_width()));
-                                    ui.add_space(3.0);
-                                    ui.add(egui::TextEdit::singleline(&mut self.settings_pw.2).password(true).hint_text("再输一遍新密码").desired_width(ui.available_width()));
-                                    ui.add_space(4.0);
-                                    pw_clicked = widgets::ghost_button(ui, "更换密码").clicked();
-                                });
-                            },
-                        );
-                        if pw_clicked {
-                            if next.chars().count() < 8 {
-                                self.notify("新密码至少 8 个字符");
-                            } else if next != again {
-                                self.notify("两次输入的新密码不一致");
-                            } else {
-                                match crate::service::change_password(&self.state, &old, &next) {
-                                    Ok(()) => {
-                                        self.settings_pw = Default::default();
-                                        self.notify("密码已更换（只重新封装密钥，文件没动）");
-                                    }
-                                    Err(e) => self.notify(format!("更换失败：{e}")),
-                                }
-                            }
-                        }
-
-                        // ── 第二口令 ──
-                        ui.add_space(10.0);
-                        section(ui, "第二口令（隐藏空间）");
-                        let (m_pw, s_pw, s_again) = self.settings_second.clone();
-                        let mut second_clicked = false;
-                        setting_row(
-                            ui,
-                            "添加第二口令",
-                            "添加后，用第二口令打开会进入一个独立空间：看不到主库的文件，主库也看不到它的。它是另一把钥匙，不是同一个空间的第二个密码。",
-                            |ui| {
-                                ui.vertical(|ui| {
-                                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.0).password(true).hint_text("当前主口令").desired_width(ui.available_width()));
-                                    ui.add_space(3.0);
-                                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.1).password(true).hint_text("新的第二口令（至少 8 个字符）").desired_width(ui.available_width()));
-                                    ui.add_space(3.0);
-                                    ui.add(egui::TextEdit::singleline(&mut self.settings_second.2).password(true).hint_text("再输一遍第二口令").desired_width(ui.available_width()));
-                                    ui.add_space(4.0);
-                                    second_clicked = widgets::ghost_button(ui, "添加").clicked();
-                                });
-                            },
-                        );
-                        if second_clicked {
-                            if s_pw.chars().count() < 8 {
-                                self.notify("第二口令至少 8 个字符");
-                            } else if s_pw != s_again {
-                                self.notify("两次输入的第二口令不一致");
-                            } else {
-                                match crate::service::add_second_password(&self.state, &m_pw, &s_pw) {
-                                    Ok(()) => {
-                                        self.settings_second = Default::default();
-                                        self.notify("已添加第二口令：锁定后用它可以进入独立空间");
-                                    }
-                                    Err(e) => self.notify(format!("添加失败：{e}")),
-                                }
-                            }
                         }
 
                         // ── 数据与便携 ──

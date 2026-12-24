@@ -274,13 +274,9 @@ pub fn create_vault(
     password: &str,
     second: Option<&str>,
 ) -> Result<Status> {
-    if password.chars().count() < 8 {
-        return Err(Error::Msg("密码至少 8 个字符".into()));
-    }
-    if let Some(s) = second.map(str::trim).filter(|s| !s.is_empty()) {
-        if s.chars().count() < 8 {
-            return Err(Error::Msg("第二口令至少 8 个字符".into()));
-        }
+    // 不限制口令复杂度（长度、字符种类都不限），只要求非空
+    if password.trim().is_empty() {
+        return Err(Error::Msg("密码不能为空".into()));
     }
     let root = if path.trim().is_empty() {
         // 默认放在 LocalAppData 而不是 Documents：
@@ -1528,18 +1524,89 @@ pub fn backup_now(state: &AppState) -> Result<BackupReport> {
     Ok(rep)
 }
 
-/// 给当前库补一个第二口令（隐藏空间）。需要主口令授权。
-pub fn add_second_password(state: &AppState, main: &str, second: &str) -> Result<()> {
-    state.read(|v| Ok(v.root.clone())).and_then(|root| vault::add_second(&root, main, second))?;
+/// 一个空间在界面上的视图：来自 `vault.json` 的口令槽（不需要解密）。
+#[derive(Serialize, Clone)]
+pub struct SpaceView {
+    pub ordinal: usize,
+    pub id: String,
+    pub primary: bool,
+    /// 已经写过自己的索引（用过）
+    pub initialized: bool,
+    /// 旧库为 0
+    pub created_at: i64,
+    /// 当前这次解锁打开的是不是它
+    pub current: bool,
+}
+
+/// 列出这个保险库里的全部空间（共几个、哪个正在用）。
+pub fn list_spaces(state: &AppState) -> Result<Vec<SpaceView>> {
+    let (root, cur_file) = state.read(|v| Ok((v.root.clone(), v.index_file.clone())))?;
+    let cur_id = vault::slot_id_from_index_file(&cur_file);
+    let spaces = vault::spaces(&root)?;
+    Ok(spaces
+        .into_iter()
+        .map(|s| SpaceView {
+            ordinal: s.ordinal,
+            current: if s.primary {
+                cur_id.is_none()
+            } else {
+                cur_id.as_deref() == Some(s.id.as_str())
+            },
+            id: s.id,
+            primary: s.primary,
+            initialized: s.initialized,
+            created_at: s.created_at,
+        })
+        .collect())
+}
+
+/// 在当前保险库里新建一个独立空间。`auth` 是当前空间的口令（确认是本人）。
+pub fn add_space(state: &AppState, auth: &str, new_password: &str) -> Result<()> {
+    if new_password.trim().is_empty() {
+        return Err(Error::Msg("新空间口令不能为空".into()));
+    }
+    state
+        .read(|v| Ok(v.root.clone()))
+        .and_then(|root| vault::add_space(&root, auth, new_password))?;
     state.kick_sync_now();
     Ok(())
 }
 
-pub fn change_password(state: &AppState, old: &str, new: &str) -> Result<()> {
-    if new.chars().count() < 8 {
-        return Err(Error::Msg("新密码至少 8 个字符".into()));
+/// 删除一个额外空间。主空间、以及当前正在使用的空间不能删。
+///
+/// 已用过的空间必须提供它自己的口令（用来解开它的索引、清掉它名下的密文块）。
+pub fn remove_space(
+    state: &AppState,
+    slot_id: &str,
+    password: Option<&str>,
+) -> Result<vault::RemoveSpaceReport> {
+    let (root, cur_file) = state.read(|v| Ok((v.root.clone(), v.index_file.clone())))?;
+    if vault::slot_id_from_index_file(&cur_file).as_deref() == Some(slot_id) {
+        return Err(Error::Msg(
+            "当前正在使用的空间不能删除：先锁定，用主口令进入后再删".into(),
+        ));
     }
-    state.read(|v| Ok(v.root.clone())).and_then(|root| vault::change_password(&root, old, new))?;
+    let rep = vault::remove_space(&root, slot_id, password)?;
+    state.kick_sync_now();
+    Ok(rep)
+}
+
+/// 修改**当前所在空间**的口令（只重新封装它的 DEK，文件不动）。
+pub fn change_password(state: &AppState, old: &str, new: &str) -> Result<()> {
+    if new.trim().is_empty() {
+        return Err(Error::Msg("新口令不能为空".into()));
+    }
+    let (root, cur_file) = state.read(|v| Ok((v.root.clone(), v.index_file.clone())))?;
+    let slot_id = match vault::slot_id_from_index_file(&cur_file) {
+        Some(id) => id,
+        None => vault::read_header(&root)?
+            .keyslots
+            .iter()
+            .find(|s| s.kind == "password")
+            .map(|s| s.id.clone())
+            .ok_or(Error::BadPassword)?,
+    };
+    vault::change_slot_password(&root, &slot_id, old, new)?;
     state.kick_sync_now();
     Ok(())
 }

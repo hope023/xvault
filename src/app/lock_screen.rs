@@ -228,7 +228,7 @@ impl App {
             Vec2::new(CARD_W, FIELD_H),
             egui::TextEdit::singleline(&mut self.lock_pw)
                 .password(true)
-                .hint_text("设置主口令（至少 8 个字符）")
+                .hint_text("设置主口令")
                 .margin(Margin::symmetric(10, 9)),
         );
         ui.add_space(8.0);
@@ -243,26 +243,26 @@ impl App {
             self.lock_err.clear();
         }
 
-        // ── 第二口令：平时只是一个不起眼的链接，点开才多一个输入框 ──
+        // ── 额外空间：平时只是一个不起眼的链接，点开才多一个输入框 ──
         ui.add_space(8.0);
         if self.lock_second_open {
             ui.add_sized(
                 Vec2::new(CARD_W, FIELD_H),
                 egui::TextEdit::singleline(&mut self.lock_second)
                     .password(true)
-                    .hint_text("第二口令（可选，至少 8 个字符）")
+                    .hint_text("另一个空间的口令（可选）")
                     .margin(Margin::symmetric(10, 9)),
             );
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "同一目录里再开一套独立内容：用主口令看到第一套，用第二口令看到第二套，两边互相看不见。",
+                    "同一目录里再建一个独立空间：用上面的口令进入是主空间，用这个口令进入是另一个空间，两边互相看不见。",
                 )
                 .size(11.0)
                 .color(theme::FAINT),
             );
         } else if ui
-            .link(egui::RichText::new("＋ 第二口令（可选）").size(11.5))
+            .link(egui::RichText::new("＋ 再建一个独立空间（可选）").size(11.5))
             .clicked()
         {
             self.lock_second_open = true;
@@ -404,8 +404,9 @@ impl App {
     }
 
     fn try_create(&mut self) {
-        if self.lock_pw.chars().count() < 8 {
-            self.lock_err = "密码至少 8 个字符".into();
+        // 不限制口令复杂度，只要求非空
+        if self.lock_pw.trim().is_empty() {
+            self.lock_err = "密码不能为空".into();
             return;
         }
         if self.lock_pw != self.lock_pw2 {
@@ -425,7 +426,7 @@ impl App {
         ) {
             Ok(_) => {
                 let msg = if second.is_some() {
-                    "保险库已创建（含第二口令），落盘的都是密文"
+                    "保险库已创建（含 2 个独立空间），落盘的都是密文"
                 } else {
                     "保险库已创建，落盘的都是密文"
                 };

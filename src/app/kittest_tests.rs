@@ -283,6 +283,48 @@ fn kittest_save_settings_does_not_crash() {
     assert!(harness.query(By::new().label("保存设置")).is_none());
 }
 
+/// 设置页「空间与口令」：能看出共有几个空间，多余的额外空间可以在界面里删掉。
+#[test]
+fn kittest_spaces_list_and_delete() {
+    let dir = std::env::temp_dir().join("xv-kittest-spaces");
+    let _ = std::fs::remove_dir_all(&dir);
+    vault::create(&dir, PW, Some("second12345678")).unwrap();
+    let dek = vault::unlock(&dir, PW).unwrap();
+    let mut v = store::Vault::open(dir.clone(), dek).unwrap();
+    let src = dir.join("_src.txt");
+    std::fs::write(&src, "hello test").unwrap();
+    v.import_file("root", "hello.txt", &src).unwrap();
+    v.save_index().unwrap();
+    assert_eq!(vault::spaces(&dir).unwrap().len(), 2);
+
+    let (mut harness, _state) = make_app(dir.clone());
+    harness.run_steps(3);
+    harness
+        .get(By::new().role(egui::accesskit::Role::PasswordInput))
+        .type_text(PW);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(10);
+
+    harness.get(By::new().label("设置")).click();
+    harness.run_steps(5);
+
+    let two = "这个保险库一共有 2 个空间。每个空间有自己的口令和自己的内容，用哪个口令进入就只看得到哪一套，互相看不见。";
+    assert!(harness.query(By::new().label(two)).is_some(), "应显示共有 2 个空间");
+    assert!(harness.query(By::new().label("空间 2")).is_some(), "应列出空间 2");
+    assert!(harness.query(By::new().label("空间 1 · 主空间")).is_some(), "应标出主空间");
+
+    // 点「删除…」→ 出现确认区。空间 2 是空的，不需要口令。
+    harness.get(By::new().label("删除…")).click();
+    harness.run_steps(3);
+    harness.get(By::new().label("确认删除")).click();
+    harness.run_steps(5);
+
+    assert_eq!(vault::spaces(&dir).unwrap().len(), 1, "空间 2 应已被删除");
+    let one = "这个保险库一共有 1 个空间。每个空间有自己的口令和自己的内容，用哪个口令进入就只看得到哪一套，互相看不见。";
+    assert!(harness.query(By::new().label(one)).is_some(), "应显示只剩 1 个空间");
+    assert!(harness.query(By::new().label("空间 2")).is_none());
+}
+
 /// GIF：选中后要真的动起来（帧序号随时间推进）。
 #[test]
 fn kittest_gif_animates() {

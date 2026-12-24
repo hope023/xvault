@@ -226,8 +226,10 @@ pub struct App {
     pub settings_meta_dir: String,
     pub settings_capture: bool,
     pub settings_pw: (String, String, String),
-    /// (主口令, 新的第二口令, 再输一遍)
+    /// (当前空间口令, 新空间口令, 再输一遍)
     pub settings_second: (String, String, String),
+    /// 设置页里正在确认删除的空间：(slot id, 该空间的口令输入)
+    pub space_del: Option<(String, String)>,
     pub versions: Vec<VersionView>,
     pub versions_for: String,
 
@@ -325,6 +327,7 @@ impl App {
             settings_capture: false,
             settings_pw: Default::default(),
             settings_second: Default::default(),
+            space_del: None,
             versions: Vec::new(),
             versions_for: String::new(),
             editor: None,

@@ -33,6 +33,9 @@ pub struct KeySlot {
     pub id: String,
     pub kind: String,
     pub label: String,
+    /// 这个空间是什么时候建的（旧库没有该字段，按 0 = 未知处理）。
+    #[serde(default)]
+    pub created_at: i64,
     pub kdf: KdfParams,
     pub salt: String,
     pub nonce: String,
@@ -259,6 +262,7 @@ fn make_slot(id: Option<String>, kind: &str, label: &str, secret: &str, dek: &[u
         id,
         kind: kind.into(),
         label: label.into(),
+        created_at: now_ts(),
         kdf: KdfParams {
             algo: "argon2id".into(),
             m_cost: DEFAULT_M,
@@ -293,6 +297,14 @@ fn try_slot(slot: &KeySlot, password: &str) -> Option<Zeroizing<[u8; 32]>> {
     Some(k)
 }
 
+/// 口令只要求非空：不限制长度、字符种类等复杂度，想用什么就用什么。
+fn check_password(password: &str) -> Result<()> {
+    if password.trim().is_empty() {
+        return Err(Error::Msg("密码不能为空".into()));
+    }
+    Ok(())
+}
+
 /// 建库。`second` 非空时额外建一个**独立**的隐藏库：另一套 DEK、另一套索引，
 /// 两个口令互相看不到对方的内容。
 pub fn create(root: &Path, password: &str, second: Option<&str>) -> Result<()> {
@@ -301,19 +313,21 @@ pub fn create(root: &Path, password: &str, second: Option<&str>) -> Result<()> {
             "该位置已经有一个保险库了。要打开它，请点下面的「打开已有保险库…」".into(),
         ));
     }
+    check_password(password)?;
     fs::create_dir_all(root.join("blobs"))?;
 
     let dek = crypto::random_key();
-    let mut keyslots = vec![make_slot(None, "password", "主密码", password, &dek[..])?];
+    let mut keyslots = vec![make_slot(None, "password", "主空间", password, &dek[..])?];
 
-    if let Some(second) = second.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(second) = second.filter(|s| !s.trim().is_empty()) {
+        check_password(second)?;
         if second == password {
-            return Err(Error::Msg("第二口令不能和主口令相同".into()));
+            return Err(Error::Msg("新空间口令不能和主口令相同".into()));
         }
         // 关键：第二个 slot 封装的是**另一个** DEK，而不是同一个。
         // 共用 DEK 就变成"两个密码进同一个库"，跟隐藏库完全不是一回事。
         let dek2 = crypto::random_key();
-        keyslots.push(make_slot(None, "password", "第二口令", second, &dek2[..])?);
+        keyslots.push(make_slot(None, "password", "额外空间", second, &dek2[..])?);
     }
 
     let vf = VaultFile {
@@ -354,39 +368,186 @@ pub fn unlock_full(root: &Path, password: &str) -> Result<Unlocked> {
 }
 
 
-/// 给已有保险库补一个第二口令。
+/// 一个空间（`vault.json` 里的一个口令槽）的概要。
 ///
-/// 第二口令封装的是**一把全新的 DEK**，所以用它打开是一个空库，
-/// 与主口令的内容完全隔离——主库看不到它，它也看不到主库。
+/// 空间 1 永远是主空间；之后每加一个口令，就多一个和主空间完全独立的空间。
+#[derive(Clone, Debug, Serialize)]
+pub struct SpaceInfo {
+    /// 从 1 开始：1 = 主空间，2、3… = 额外空间
+    pub ordinal: usize,
+    pub id: String,
+    pub label: String,
+    pub primary: bool,
+    /// 是否写过自己的索引文件（= 用过，可能有内容）
+    pub initialized: bool,
+    /// 旧库没有记录时为 0
+    pub created_at: i64,
+}
+
+/// 口令槽对应的索引文件名：第一个槽恒为 `index.enc`，其余为 `index-<slot-id>.enc`。
+pub fn index_file_for_slot(slot_index: usize, slot_id: &str) -> String {
+    if slot_index == 0 {
+        PRIMARY_INDEX.to_string()
+    } else {
+        format!("index-{slot_id}.enc")
+    }
+}
+
+/// 从索引文件名反推 slot id；主索引（`index.enc`）返回 `None`。
+pub fn slot_id_from_index_file(file: &str) -> Option<String> {
+    file.strip_prefix("index-")
+        .and_then(|s| s.strip_suffix(".enc"))
+        .map(str::to_string)
+}
+
+/// 列出这个库里的全部空间。只读 `vault.json`，不需要口令。
+pub fn spaces(root: &Path) -> Result<Vec<SpaceInfo>> {
+    let vf = read_header(root)?;
+    let meta = meta_dir(root)?;
+    let mut out = Vec::new();
+    let mut ordinal = 0usize;
+    for (idx, slot) in vf.keyslots.iter().enumerate() {
+        if slot.kind != "password" {
+            continue;
+        }
+        ordinal += 1;
+        let file = index_file_for_slot(idx, &slot.id);
+        out.push(SpaceInfo {
+            ordinal,
+            id: slot.id.clone(),
+            label: slot.label.clone(),
+            primary: idx == 0,
+            initialized: meta.join(&file).exists(),
+            created_at: slot.created_at,
+        });
+    }
+    Ok(out)
+}
+
+/// 在同一个库里再开一个独立空间，返回新空间的 slot id。
+///
+/// `auth` 必须能打开现有的某个口令槽（通常是当前空间的口令）；
+/// 新空间封装的是**一把全新的 DEK**，用它打开是一个空库，与已有空间完全隔离。
 /// 这是「隐藏空间」，不是「第二个能进同一空间的密码」。
-pub fn add_second(root: &Path, main_password: &str, second: &str) -> Result<()> {
+pub fn add_space(root: &Path, auth: &str, password: &str) -> Result<String> {
     let mut vf = read_header(root)?;
 
-    // 必须能用主口令打开，才能给它加第二个入口
+    // 必须拿得出一个现有口令（当前空间的口令），才能给库加新空间
     let ok = vf
         .keyslots
         .iter()
-        .any(|s| s.kind == "password" && try_slot(s, main_password).is_some());
+        .any(|s| s.kind == "password" && try_slot(s, auth).is_some());
     if !ok {
         return Err(Error::BadPassword);
     }
 
-    let second = second.trim();
-    if second.chars().count() < 8 {
-        return Err(Error::Msg("第二口令至少 8 个字符".into()));
-    }
-    // 已经能打开本库的口令不能再加一遍，否则同一个入口出现两个 slot
+    check_password(password)?;
+    // 已经能打开本库的口令不能再加一遍，否则同一个口令出现两个入口
     if vf
         .keyslots
         .iter()
-        .any(|s| s.kind == "password" && try_slot(s, second).is_some())
+        .any(|s| s.kind == "password" && try_slot(s, password).is_some())
     {
         return Err(Error::Msg("这个口令已经能打开本库了，换一个".into()));
     }
 
-    let dek2 = crypto::random_key();
-    vf.keyslots
-        .push(make_slot(None, "password", "第二口令", second, &dek2[..])?);
+    let dek = crypto::random_key();
+    let slot = make_slot(None, "password", "额外空间", password, &dek[..])?;
+    let id = slot.id.clone();
+    vf.keyslots.push(slot);
+    atomic_write(&root.join("vault.json"), &serde_json::to_vec_pretty(&vf)?)?;
+    Ok(id)
+}
+
+/// 给已有保险库补一个第二口令（`add_space` 的旧入口，保留兼容）。
+pub fn add_second(root: &Path, main_password: &str, second: &str) -> Result<()> {
+    add_space(root, main_password, second).map(|_| ())
+}
+
+/// 删除一个额外空间（主空间永远不能删）。
+///
+/// `password` 是这个空间自己的口令：只有解开它的 slot 才能拿到它的 DEK、
+/// 读出它自己的索引、把它名下的密文块一并清掉。空间还没写过索引（是空的）时不需要口令。
+///
+/// 顺序：先校验并算出要删哪些 blob → 从 `vault.json` 摘掉 slot（原子写，这一步起空间已消失）
+/// → 删索引文件 → 删密文块。中途失败最多留下几个没人引用的密文文件，不会留下半个能打开的空间。
+pub fn remove_space(root: &Path, slot_id: &str, password: Option<&str>) -> Result<RemoveSpaceReport> {
+    let mut vf = read_header(root)?;
+    let first_pw = vf.keyslots.iter().position(|s| s.kind == "password");
+    let idx = vf
+        .keyslots
+        .iter()
+        .position(|s| s.id == slot_id && s.kind == "password")
+        .ok_or_else(|| Error::Msg("找不到这个空间".into()))?;
+    if Some(idx) == first_pw {
+        return Err(Error::Msg("主空间不能删除".into()));
+    }
+
+    let meta = meta_dir(root)?;
+    let index_name = format!("index-{}.enc", vf.keyslots[idx].id);
+    let index_path = meta.join(&index_name);
+    let mut blobs: Vec<String> = Vec::new();
+    let mut files = 0usize;
+    if index_path.exists() {
+        let pw = password.unwrap_or("");
+        let dek = try_slot(&vf.keyslots[idx], pw).ok_or(Error::BadPassword)?;
+        // 用这个空间自己的密钥打开它自己的索引，读出它名下的全部密文块
+        let v = crate::store::Vault::open_at(root.to_path_buf(), meta.clone(), dek, &index_name)?;
+        for e in v.index.entries.values() {
+            for ver in &e.versions {
+                if !blobs.contains(&ver.blob) {
+                    blobs.push(ver.blob.clone());
+                }
+            }
+        }
+        files = v.index.entries.values().filter(|e| e.kind == "file").count();
+    }
+
+    // 先摘 slot：从这一步起这个空间就不存在了
+    vf.keyslots.remove(idx);
+    atomic_write(&root.join("vault.json"), &serde_json::to_vec_pretty(&vf)?)?;
+
+    let mut freed = 0u64;
+    let _ = fs::remove_file(&index_path);
+    let mut removed = 0usize;
+    for b in &blobs {
+        let p = crate::store::blob_disk_path(root, b);
+        if let Ok(md) = fs::metadata(&p) {
+            freed += md.len();
+        }
+        if fs::remove_file(&p).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(RemoveSpaceReport { files, blobs: removed, freed_bytes: freed })
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RemoveSpaceReport {
+    pub files: usize,
+    pub blobs: usize,
+    pub freed_bytes: u64,
+}
+
+/// 按 slot id 改某一个空间的口令：只重新封装它自己的 DEK，文件与索引都不动。
+///
+/// 与 `change_password` 的区别：这里明确指定改哪个空间，不会因为输错口令改到别的空间上。
+pub fn change_slot_password(root: &Path, slot_id: &str, old: &str, new: &str) -> Result<()> {
+    check_password(new)?;
+    let mut vf = read_header(root)?;
+    let idx = vf
+        .keyslots
+        .iter()
+        .position(|s| s.id == slot_id && s.kind == "password")
+        .ok_or(Error::BadPassword)?;
+    let dek = try_slot(&vf.keyslots[idx], old).ok_or(Error::BadPassword)?;
+    // 复用原 slot id：非主空间的索引文件名由 id 决定，换了 id 就找不到自己的内容了。
+    let id = vf.keyslots[idx].id.clone();
+    let label = vf.keyslots[idx].label.clone();
+    let created_at = vf.keyslots[idx].created_at;
+    let mut slot = make_slot(Some(id), "password", &label, new, &dek[..])?;
+    slot.created_at = created_at;
+    vf.keyslots[idx] = slot;
     atomic_write(&root.join("vault.json"), &serde_json::to_vec_pretty(&vf)?)?;
     Ok(())
 }
@@ -396,6 +557,7 @@ pub fn add_second(root: &Path, main_password: &str, second: &str) -> Result<()> 
 /// 必须按"哪个口令能打开哪个 slot"来定位：多口令的库里，
 /// 直接改第一个 password slot 会把另一个口令的入口一起顶掉。
 pub fn change_password(root: &Path, old: &str, new: &str) -> Result<()> {
+    check_password(new)?;
     let mut vf = read_header(root)?;
     let mut target: Option<(usize, Zeroizing<[u8; 32]>)> = None;
     for (idx, slot) in vf.keyslots.iter().enumerate() {
@@ -413,7 +575,10 @@ pub fn change_password(root: &Path, old: &str, new: &str) -> Result<()> {
     // 复用原 slot id：非主口令的索引文件名由 id 决定，换了 id 就找不到自己的内容了。
     let id = vf.keyslots[idx].id.clone();
     let label = vf.keyslots[idx].label.clone();
-    vf.keyslots[idx] = make_slot(Some(id), "password", &label, new, &dek[..])?;
+    let created_at = vf.keyslots[idx].created_at;
+    let mut slot = make_slot(Some(id), "password", &label, new, &dek[..])?;
+    slot.created_at = created_at;
+    vf.keyslots[idx] = slot;
     atomic_write(&root.join("vault.json"), &serde_json::to_vec_pretty(&vf)?)?;
     Ok(())
 }
